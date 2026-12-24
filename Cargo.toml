@@ -13,7 +13,7 @@ readme = "README.md"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
-quick-xml = "0.41.0"
+quick-xml = "0.43.0"
 # Signals cannot be handled from std without `unsafe`, which this crate
 # forbids. Only the flag API is used, so the iterator and channel features
 # stay off (see DECISIONS.md, "A signal is a request to stop").
