@@ -39,7 +39,7 @@ jobs:
         run: rustup toolchain install
 
       - name: Cache cargo registry and build artifacts
-        uses: Swatinem/rust-cache@258712b0b7b1ddf8bddc9fc3b0faca682b2736c3 # v2
+        uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
 
       - name: Build sooth
         run: cargo build
