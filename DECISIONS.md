@@ -667,9 +667,12 @@ the explain entry for the principle). What keeps it honest:
 - Validation happens before any write: an invocation imports all of its new
   files or none of them, so a typo in one path cannot leave a half-recorded
   batch.
-- `at` comes from the report's own `timestamp` attribute when present
-  (pytest writes one; PHPUnit does not), else the file's mtime, else now —
-  and the analyzer orders by `at`, so arrival order stopped mattering.
+- `at` comes from a valid report timestamp with a time zone, then the
+  file's modification time, then the time of import. The analyzer orders
+  observations by `at`. Reading a runner's local clock as UTC can move a
+  failed run past a later pass and change “failing since”. A download can
+  also change the modification time, but the user can preserve it. The
+  runner's missing offset cannot be recovered from the importer's clock.
 - Exit codes: 0 or 2, never 1. Import judges nothing; failing to write *is*
   failing at the job, unlike `run`, where history is a side effect that must
   never change the verdict.

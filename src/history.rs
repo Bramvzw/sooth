@@ -627,22 +627,67 @@ pub fn record_imported(path: &Path, entries: &[(u64, String)]) -> std::io::Resul
     file.write_all(buffer.as_bytes())
 }
 
-/// `YYYY-MM-DDTHH:MM:SS`, optionally with fractional seconds and a zone
-/// (`Z` or `±HH:MM`), to seconds since the epoch. Hand-rolled via
-/// days-from-civil: one `JUnit` attribute does not justify a date dependency.
-/// Anything unparsable is `None` — the caller falls back to the file mtime.
-pub fn iso8601_to_epoch(text: &str) -> Option<u64> {
-    let text = text.trim();
-    if text.len() < 19 || text.get(10..11) != Some("T") {
+fn timestamp_number(field: &str) -> Option<i64> {
+    if !field.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    let number = |range: std::ops::Range<usize>| text.get(range)?.parse::<i64>().ok();
+    field.parse().ok()
+}
+
+fn zone_seconds(suffix: &str) -> Option<i64> {
+    let zone = if let Some(fraction) = suffix.strip_prefix('.') {
+        let rest = fraction.trim_start_matches(|c: char| c.is_ascii_digit());
+        if rest.len() == fraction.len() {
+            return None;
+        }
+        rest
+    } else {
+        suffix
+    };
+    if zone == "Z" {
+        return Some(0);
+    }
+    let (sign, offset) = zone.split_at_checked(1)?;
+    let direction = match sign {
+        "+" => 1,
+        "-" => -1,
+        _ => return None,
+    };
+    let (hours, rest) = offset.split_at_checked(2)?;
+    let hours = timestamp_number(hours)?;
+    let minutes = match rest.len() {
+        0 => 0,
+        2 => timestamp_number(rest)?,
+        3 => timestamp_number(rest.strip_prefix(':')?)?,
+        _ => return None,
+    };
+    (hours < 24 && minutes < 60).then_some(direction * (hours * 3_600 + minutes * 60))
+}
+
+/// `YYYY-MM-DDTHH:MM:SS`, optionally with fractional seconds, followed by
+/// `Z`, `±HH`, `±HHMM` or `±HH:MM`, to seconds since the epoch. An invalid
+/// or unzoned stamp is `None` so the caller can use the file's modification time.
+pub fn iso8601_to_epoch(text: &str) -> Option<u64> {
+    let (stamp, suffix) = text.trim().split_at_checked(19)?;
+    if stamp.get(4..5)? != "-"
+        || stamp.get(7..8)? != "-"
+        || stamp.get(10..11)? != "T"
+        || stamp.get(13..14)? != ":"
+        || stamp.get(16..17)? != ":"
+    {
+        return None;
+    }
+    let number = |range: std::ops::Range<usize>| timestamp_number(stamp.get(range)?);
     let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
     let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    if !(0..24).contains(&hour) || !(0..60).contains(&minute) || !(0..60).contains(&second) {
+    let last_day = match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => return None,
+    };
+    if !(1..=last_day).contains(&day) || hour >= 24 || minute >= 60 || second >= 60 {
         return None;
     }
 
@@ -654,27 +699,8 @@ pub fn iso8601_to_epoch(text: &str) -> Option<u64> {
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     let days = era * 146_097 + day_of_era - 719_468;
 
-    let mut epoch = days * 86_400 + hour * 3_600 + minute * 60 + second;
-
-    // Skip fractional seconds, then apply an explicit zone; a bare local
-    // time is taken as written — minutes of skew do not matter to a pass
-    // whose window spans weeks.
-    let mut rest = text.get(19..)?;
-    if let Some(stripped) = rest.strip_prefix('.') {
-        rest = stripped.trim_start_matches(|c: char| c.is_ascii_digit());
-    }
-    if let Some(zone) = rest.strip_prefix('+').or_else(|| rest.strip_prefix('-')) {
-        let sign = if rest.starts_with('-') { -1 } else { 1 };
-        let zone_hour = zone.get(0..2)?.parse::<i64>().ok()?;
-        let zone_minute = zone
-            .get(3..5)
-            .unwrap_or("0")
-            .parse::<i64>()
-            .ok()
-            .unwrap_or(0);
-        epoch -= sign * (zone_hour * 3_600 + zone_minute * 60);
-    }
-    u64::try_from(epoch).ok()
+    let epoch = days * 86_400 + hour * 3_600 + minute * 60 + second;
+    u64::try_from(epoch - zone_seconds(suffix)?).ok()
 }
 
 /// The loaded history, plus how many lines were unreadable — the file is
@@ -1681,14 +1707,14 @@ mod tests {
     #[test]
     fn iso8601_covers_the_shapes_junit_reports_actually_use() {
         use super::iso8601_to_epoch as epoch;
-        assert_eq!(epoch("1970-01-01T00:00:00"), Some(0));
+        assert_eq!(epoch("1970-01-01T00:00:00Z"), Some(0));
         // Leap day: the day the hand-rolled math gets wrong first.
-        assert_eq!(epoch("2024-02-29T12:00:00"), Some(1_709_208_000));
+        assert_eq!(epoch("2024-02-29T12:00:00Z"), Some(1_709_208_000));
         // pytest writes fractional seconds and a zone.
         assert_eq!(epoch("2026-08-08T10:00:00.123456Z"), Some(1_786_183_200));
         assert_eq!(epoch("2026-08-08T10:00:00+02:00"), Some(1_786_176_000));
         assert_eq!(epoch("garbage"), None);
-        assert_eq!(epoch("2026-13-01T00:00:00"), None);
+        assert_eq!(epoch("2026-13-01T00:00:00Z"), None);
     }
 
     #[test]
@@ -1702,16 +1728,44 @@ mod tests {
         // them still lands on the instant the zone alone would.
         assert_eq!(epoch("2026-08-08T10:00:00.123+02:00"), Some(1_786_176_000));
         // Century leap day (divisible by 400) and a non-leap century start.
-        assert_eq!(epoch("2000-02-29T12:00:00"), Some(951_825_600));
-        assert_eq!(epoch("2100-01-01T00:00:00"), Some(4_102_444_800));
+        assert_eq!(epoch("2000-02-29T12:00:00Z"), Some(951_825_600));
+        assert_eq!(epoch("2100-01-01T00:00:00Z"), Some(4_102_444_800));
         // The last second of a year: day-of-year arithmetic at its edge.
-        assert_eq!(epoch("2023-12-31T23:59:59"), Some(1_704_067_199));
+        assert_eq!(epoch("2023-12-31T23:59:59Z"), Some(1_704_067_199));
         // Before the epoch there is no u64: None, not a wrapped value.
-        assert_eq!(epoch("1969-12-31T23:59:59"), None);
+        assert_eq!(epoch("1969-12-31T23:59:59Z"), None);
         // One out-of-range field is enough to reject the whole stamp.
-        assert_eq!(epoch("2026-01-01T24:00:00"), None);
-        assert_eq!(epoch("2026-01-01T10:60:00"), None);
-        assert_eq!(epoch("2026-01-01T10:00:60"), None);
+        assert_eq!(epoch("2026-01-01T24:00:00Z"), None);
+        assert_eq!(epoch("2026-01-01T10:60:00Z"), None);
+        assert_eq!(epoch("2026-01-01T10:00:60Z"), None);
+    }
+
+    #[test]
+    fn iso8601_keeps_the_minutes_of_a_zone_without_a_colon() {
+        use super::iso8601_to_epoch as epoch;
+        assert_eq!(epoch("1970-01-01T02:00:00+02"), Some(0));
+        assert_eq!(epoch("1970-01-01T02:30:00+0230"), Some(0));
+        assert_eq!(epoch("1969-12-31T20:15:01.125-0345"), Some(1));
+        assert_eq!(epoch("2026-08-08T10:00:00+0530"), Some(1_786_163_400));
+    }
+
+    #[test]
+    fn iso8601_rejects_ambiguous_or_impossible_times() {
+        for bad in [
+            "2026-08-08T10:00:00",
+            "2026-02-29T10:00:00Z",
+            "2100-02-29T10:00:00Z",
+            "2026-04-31T10:00:00Z",
+            "2026/08/08T10:00:00Z",
+            "2026-08-08T10.00.00Z",
+            "2026-08-08T10:00:00.Z",
+            "2026-08-08T10:00:00+02:60",
+            "2026-08-08T10:00:00-2400",
+            "2026-08-08T10:00:00+01:é",
+            "2026-08-08T10:00:00Znoise",
+        ] {
+            assert_eq!(super::iso8601_to_epoch(bad), None, "{bad}");
+        }
     }
 
     #[test]

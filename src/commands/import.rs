@@ -312,7 +312,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
 
-    const STAMPED: &str = r#"<testsuite timestamp="2026-01-02T03:04:05"><testcase classname="c" name="t" time="0.5"/></testsuite>"#;
+    const STAMPED: &str = r#"<testsuite timestamp="2026-01-02T03:04:05Z"><testcase classname="c" name="t" time="0.5"/></testsuite>"#;
     const UNSTAMPED: &str = r#"<testsuite><testcase classname="c" name="u"/></testsuite>"#;
 
     /// A scratch directory with the given files, removed by the caller.
@@ -392,30 +392,30 @@ mod tests {
     }
 
     #[test]
-    fn an_import_is_dated_by_its_content_and_failing_that_by_its_file() {
+    fn an_import_needs_a_zone_to_prefer_the_report_time_over_the_file_time() {
+        let local = STAMPED.replace("05Z", "05");
         let dir = scratch(
             "dates",
-            &[("stamped.xml", STAMPED), ("bare.xml", UNSTAMPED)],
+            &[
+                ("stamped.xml", STAMPED),
+                ("bare.xml", UNSTAMPED),
+                ("local.xml", &local),
+            ],
         );
-        // The file's own time, set to a known moment.
         let written = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-        std::fs::File::options()
-            .write(true)
-            .open(dir.join("bare.xml"))
-            .unwrap()
-            .set_modified(written)
-            .unwrap();
+        for file in ["bare.xml", "local.xml"] {
+            std::fs::File::options()
+                .write(true)
+                .open(dir.join(file))
+                .unwrap()
+                .set_modified(written)
+                .unwrap();
+        }
 
-        let args = import_args(&dir, &[], &["stamped.xml", "bare.xml"]);
+        let args = import_args(&dir, &[], &["stamped.xml", "bare.xml", "local.xml"]);
         let (incoming, _) = read_imports(&args, None, &BTreeSet::new()).unwrap();
         let at: Vec<u64> = incoming.iter().map(|entry| entry.at_epoch_secs).collect();
-        assert_eq!(
-            at,
-            [
-                history::iso8601_to_epoch("2026-01-02T03:04:05").unwrap(),
-                1_700_000_000
-            ]
-        );
+        assert_eq!(at, [1_767_323_045, 1_700_000_000, 1_700_000_000]);
         // Without `--commit` the code state is unknowable, not clean; and
         // the durations a report carries come along.
         let observation = &incoming[0].observations[0];
