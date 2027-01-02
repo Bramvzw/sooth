@@ -364,6 +364,11 @@ file twice is harmless: sooth keeps a ledger and skips it. Imported it with
 the wrong `--env` or `--commit`? `sooth import --replace …` imports the file
 again in the place of its earlier observations.
 
+For JUnit reports, `import` uses the suite timestamp when it includes a time
+zone (`Z`, `+02`, `+0230` or `+02:30`, including negative offsets). Without a
+zone, or if the date is invalid, it uses the file's modification time. Keep
+that time when copying reports if the order of runs matters.
+
 One thing has to match for local runs and CI reports to meet: the runner. A
 test is known by the name its report gives it, and Pest (`php artisan test`
 included) writes a class-based test as `That true is true` where

@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **JUnit imports keep the minutes in offsets like `+0230`.** Reports
+  with no time zone or an invalid date use the file's modification time
+  so a local timestamp won't be read as UTC (#178).
 - **A run from a directory the repository ignores has no code identity.**
   The code under test there is in no commit, yet the run was recorded on
   the commit of the repository around it, clean or dirty, and could prove
